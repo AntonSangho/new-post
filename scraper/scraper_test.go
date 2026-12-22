@@ -143,3 +143,36 @@ func TestIsValidDate(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSeoul(t *testing.T) {
+	for s, want := range map[string]bool{"서울": true, "서울특별시": true, "서울특별시 외": true, "경기도": false, "부산광역시": false, "전국": false, "": false} {
+		if got := isSeoul(s); got != want {
+			t.Errorf("isSeoul(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
+func TestGetRecentPosts_SeoulOnly(t *testing.T) {
+	today := time.Now().In(kst).Format("2006-01-02")
+	row := func(title, region string) string {
+		return fmt.Sprintf(`<tr><td>1</td><td>행복주택</td><td>%s</td><td>%s</td><td>%s</td><td>-</td><td>공고중</td><td></td></tr>`, title, region, today)
+	}
+	lh := "<table><tbody>" + row("서울 공고", " 서울특별시 ") + row("경기 공고", "경기도") + row("전국 공고", "전국") + "</tbody></table>"
+	posts, err := New(serve(t, "/lh/board", lh)).GetRecentPosts(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || posts[0].Title != "서울 공고" {
+		t.Errorf("LH는 서울 공고만 남아야 함: %+v", posts)
+	}
+
+	// SH는 지역 컬럼이 없어도 모두 포함
+	sh := strings.ReplaceAll(shHTML, "2026-11-04", today)
+	posts, err = New(serve(t, "/sh/board", sh)).GetRecentPosts(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 2 {
+		t.Errorf("SH len = %d, want 2", len(posts))
+	}
+}
