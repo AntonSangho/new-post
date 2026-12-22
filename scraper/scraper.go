@@ -18,6 +18,7 @@ type Post struct {
 	PublishDate string `json:"publish_date"`
 	Status      string `json:"status"`
 	Source      string `json:"source"`
+	Region      string `json:"region"`
 }
 
 type Scraper struct {
@@ -67,11 +68,12 @@ func (s *Scraper) GetLatestPosts() ([]Post, error) {
 		}
 
 		// URL에 따라 다른 컬럼 인덱스 사용
-		var titleIndex, dateIndex, linkIndex, statusIndex int
+		var titleIndex, dateIndex, linkIndex, statusIndex, regionIndex int
 		var source string
 		if strings.Contains(s.targetURL, "/lh/") {
 			// LH 사이트: 번호(0), 세부유형(1), 공고명(2), 지역(3), 공고게시일(4), 마감일(5), 상태(6), 링크(7)
 			titleIndex = 2
+			regionIndex = 3
 			dateIndex = 4
 			statusIndex = 6
 			linkIndex = 7
@@ -81,6 +83,7 @@ func (s *Scraper) GetLatestPosts() ([]Post, error) {
 			titleIndex = 2
 			dateIndex = 3
 			statusIndex = -1 // SH 사이트는 상태 컬럼이 없음
+			regionIndex = -1 // SH 사이트는 지역 컬럼이 없음 (모두 서울 공고)
 			linkIndex = 6
 			source = "SH"
 		} else {
@@ -104,6 +107,12 @@ func (s *Scraper) GetLatestPosts() ([]Post, error) {
 		status := ""
 		if statusIndex >= 0 && tds.Length() > statusIndex {
 			status = strings.TrimSpace(tds.Eq(statusIndex).Text())
+		}
+
+		// 지역 추출 (SH는 서울 전용 기관이므로 서울로 고정)
+		region := seoul
+		if regionIndex >= 0 {
+			region = strings.TrimSpace(tds.Eq(regionIndex).Text())
 		}
 
 		// 공고게시일 유효성 검사 (YYYY-MM-DD 형식인지 확인)
@@ -132,6 +141,7 @@ func (s *Scraper) GetLatestPosts() ([]Post, error) {
 			PublishDate: publishDate,
 			Status:      status,
 			Source:      source,
+			Region:      region,
 		}
 		posts = append(posts, post)
 	})
@@ -151,6 +161,11 @@ func (s *Scraper) GetRecentPosts(days int) ([]Post, error) {
 	for _, post := range posts {
 		if !isRecent(post.PublishDate, now, days) {
 			continue // 날짜 파싱 실패 또는 기간 밖
+		}
+
+		// 서울 공고만 포함
+		if !isSeoul(post.Region) {
+			continue
 		}
 
 		// 상태가 "공고중"인지 확인 (LH 사이트만)
@@ -175,6 +190,13 @@ func isRecent(publishDate string, now time.Time, days int) bool {
 	n := now.In(kst)
 	today := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, kst)
 	return !postDate.Before(today.AddDate(0, 0, -days))
+}
+
+const seoul = "서울"
+
+// isSeoul은 지역명이 서울을 포함하는지 판단한다. (예: "서울", "서울특별시", "서울특별시 외")
+func isSeoul(region string) bool {
+	return strings.Contains(region, seoul)
 }
 
 func isValidStatus(status string) bool {
