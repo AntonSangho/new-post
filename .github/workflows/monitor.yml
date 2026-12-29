@@ -2,8 +2,12 @@ name: Board Monitor
 
 on:
   schedule:
-    - cron: '0 0 * * *'  # 매일 UTC 자정 (한국시간 오전 9시)
+    - cron: '17 0-10 * * *'  # 한국시간 09:17~19:17 매시간 (혼잡한 정각을 피함)
   workflow_dispatch:  # 수동 실행 허용
+
+# 동시에 실행되어 같은 공고를 두 번 알리는 것을 방지
+concurrency:
+  group: board-monitor
 
 jobs:
   monitor:
@@ -21,9 +25,26 @@ jobs:
     - name: Install dependencies
       run: go mod download
       
+    # 이미 알린 공고 기록(seen_posts.json)을 실행 간에 유지
+    - name: Restore seen posts
+      id: seen
+      uses: actions/cache/restore@v6
+      with:
+        path: seen_posts.json
+        key: seen-posts-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: seen-posts-
+
     - name: Run monitor
       run: go run main.go
       env:
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         TARGET_URL: ${{ secrets.TARGET_URL }}
+
+    # 일부만 전송하고 실패해도 전송된 공고는 기록에 남긴다
+    - name: Save seen posts
+      if: always() && hashFiles('seen_posts.json') != ''
+      uses: actions/cache/save@v6
+      with:
+        path: seen_posts.json
+        key: ${{ steps.seen.outputs.cache-primary-key }}
