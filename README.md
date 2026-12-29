@@ -58,7 +58,7 @@ TARGET_URL=https://example.com/board1,https://example.com/board2
 ### 2. 로컬 실행
 ```bash
 go mod download
-go run main.go
+go run .
 ```
 
 ## 알림 방식
