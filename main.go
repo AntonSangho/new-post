@@ -1,17 +1,32 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"sort"
+	"time"
 
 	"go-newpost/config"
 	"go-newpost/scraper"
 	"go-newpost/telegram"
 )
 
+const (
+	recentDays = 7
+	seenFile   = "seen_posts.json"
+	// batchSize는 메시지 하나에 담는 최대 공고 수다. (텔레그램 메시지 길이 제한)
+	batchSize = 10
+)
+
+type notifier interface {
+	SendNewPosts(posts []scraper.Post) error
+}
+
 type Monitor struct {
-	telegram *telegram.Bot
+	telegram notifier
 	config   *config.Config
+	seenPath string
 }
 
 func main() {
@@ -39,7 +54,9 @@ func main() {
 
 	log.Printf("Monitoring %d URLs: %v", len(cfg.TargetURLs), cfg.TargetURLs)
 	
-	monitor.CheckForNewPosts()
+	if err := monitor.CheckForNewPosts(); err != nil {
+		log.Fatalf("Monitor failed: %v", err)
+	}
 	
 	log.Println("Monitor completed successfully")
 }
@@ -53,27 +70,41 @@ func NewMonitor(cfg *config.Config) (*Monitor, error) {
 	return &Monitor{
 		telegram: telegramBot,
 		config:   cfg,
+		seenPath: seenFile,
 	}, nil
 }
 
-func (m *Monitor) CheckForNewPosts() {
+// CheckForNewPosts는 아직 알리지 않은 공고만 전송한다. 새 공고가 없으면 아무것도 보내지 않는다.
+func (m *Monitor) CheckForNewPosts() error {
 	log.Println("Checking for recent posts...")
 
+	seen, err := loadSeen(m.seenPath)
+	if err != nil {
+		return err
+	}
+
 	var allPosts []scraper.Post
+	failed := 0
 
 	// 각 URL에 대해 스크래핑 실행
 	for i, url := range m.config.TargetURLs {
 		log.Printf("Scraping URL %d/%d: %s", i+1, len(m.config.TargetURLs), url)
 		
 		s := scraper.New(url)
-		posts, err := s.GetRecentPosts(7)
+		posts, err := s.GetRecentPosts(recentDays)
 		if err != nil {
 			log.Printf("Failed to scrape URL %s: %v", url, err)
+			failed++
 			continue // 하나 실패해도 다른 URL은 계속 처리
 		}
 		
 		log.Printf("Found %d posts from %s", len(posts), url)
 		allPosts = append(allPosts, posts...)
+	}
+
+	// 새 공고가 없으면 조용히 끝나므로, 전부 실패한 경우는 실행 실패로 드러낸다
+	if failed == len(m.config.TargetURLs) {
+		return errors.New("all target URLs failed")
 	}
 
 	// 날짜순으로 정렬 (최신순)
@@ -84,15 +115,26 @@ func (m *Monitor) CheckForNewPosts() {
 	// 중복 제거 (같은 제목+날짜)
 	allPosts = removeDuplicates(allPosts)
 
-	log.Printf("Found %d total recent posts (last 7 days)", len(allPosts))
+	newPosts := seen.unseen(allPosts)
+	log.Printf("Found %d recent posts (last %d days), %d new", len(allPosts), recentDays, len(newPosts))
 
-	if err := m.telegram.SendPostSummary(allPosts); err != nil {
-		log.Printf("Failed to send post summary: %v", err)
-		m.telegram.SendErrorMessage("알림 전송 중 오류가 발생했습니다: " + err.Error())
-		return
+	seen.prune(time.Now())
+
+	// 전송에 성공한 공고만 기록해, 실패한 공고는 다음 실행에서 다시 시도한다
+	for start := 0; start < len(newPosts); start += batchSize {
+		batch := newPosts[start:min(start+batchSize, len(newPosts))]
+		if err := m.telegram.SendNewPosts(batch); err != nil {
+			return err
+		}
+		for _, post := range batch {
+			seen[postKey(post)] = post.PublishDate
+		}
+		if err := seen.save(m.seenPath); err != nil {
+			return fmt.Errorf("failed to save seen posts: %w", err)
+		}
 	}
 
-	log.Println("Post summary sent successfully")
+	return nil
 }
 
 func removeDuplicates(posts []scraper.Post) []scraper.Post {
@@ -101,7 +143,7 @@ func removeDuplicates(posts []scraper.Post) []scraper.Post {
 	
 	for _, post := range posts {
 		// 제목+날짜로 중복 체크 (소스는 제외)
-		key := post.Title + post.PublishDate
+		key := postKey(post)
 		if !seen[key] {
 			seen[key] = true
 			result = append(result, post)
